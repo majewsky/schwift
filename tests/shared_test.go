@@ -14,7 +14,6 @@ import (
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack"
 	"github.com/gophercloud/gophercloud/v2/openstack/objectstorage/v1/swauth"
-	"github.com/gophercloud/utils/v2/openstack/clientconfig"
 
 	"go.xyrillian.de/schwift/v2"
 	"go.xyrillian.de/schwift/v2/gopherschwift"
@@ -28,10 +27,15 @@ func testWithAccount(t *testing.T, testCode func(a *schwift.Account)) {
 
 	if stAuth == "" && stUser == "" && stKey == "" {
 		// option 1: Keystone authentication
-		provider, err := clientconfig.AuthenticatedClient(t.Context(), nil)
+		ao, err := openstack.AuthOptionsFromEnv()
 		if err != nil {
-			t.Error("clientconfig.AuthenticatedClient returned: " + err.Error())
+			t.Error("openstack.AuthOptionsFromEnv returned: " + err.Error())
 			t.Error("probably missing Swift credentials (need either ST_AUTH, ST_USER, ST_KEY or OS_* variables)")
+			return
+		}
+		provider, err := openstack.AuthenticatedClient(t.Context(), ao)
+		if err != nil {
+			t.Error("openstack.AuthenticatedClient returned: " + err.Error())
 			return
 		}
 		client, err = openstack.NewObjectStorageV1(provider, gophercloud.EndpointOpts{})
