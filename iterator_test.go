@@ -4,9 +4,22 @@
 package schwift
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestIteratorHeaderCacheInvalidation(t *testing.T) {
+	// Run with -race. A listing writes the same cache that Invalidate clears.
+	account := new(Account)
+	container := account.Container("test")
+	var wg sync.WaitGroup
+	wg.Go(account.Invalidate)
+	wg.Go(container.Invalidate)
+	must(t, account.Containers().putHeader(nil))
+	must(t, container.Objects().putHeader(nil))
+	wg.Wait()
+}
 
 func TestParseSwiftLastModified(t *testing.T) {
 	want := time.Date(2026, time.November, 10, 15, 37, 37, 707_000_000, time.UTC)

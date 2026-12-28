@@ -45,6 +45,8 @@ func (i ContainerIterator) putHeader(hdr http.Header) error {
 	if err := headers.Validate(); err != nil {
 		return err
 	}
+	i.Account.headersMutex.Lock()
+	defer i.Account.headersMutex.Unlock()
 	i.Account.headers = &headers
 	return nil
 }
@@ -60,6 +62,8 @@ func (i ObjectIterator) putHeader(hdr http.Header) error {
 	if err := headers.Validate(); err != nil {
 		return err
 	}
+	i.Container.headersMutex.Lock()
+	defer i.Container.headersMutex.Unlock()
 	i.Container.headers = &headers
 	return nil
 }
