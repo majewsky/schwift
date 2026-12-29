@@ -462,21 +462,71 @@ func (o *Object) Download(ctx context.Context, opts *RequestOptions) DownloadedO
 	return DownloadedObject{body, err}
 }
 
-// CopyOptions invokes advanced behavior in the Object.Copy() method.
+// CopyOptions controls Object.CopyTo().
 type CopyOptions struct {
 	// Copy only the object's content, not its metadata. New metadata can always
 	// be supplied in the RequestOptions argument of Object.CopyTo().
 	FreshMetadata bool
 	// When the source is a symlink, copy the symlink instead of the target object.
 	ShallowCopySymlinks bool
+	// ReuseSegments copies only the manifest within the same account.
+	// Deleting shared segments will break both objects.
+	ReuseSegments bool
+	// DuplicateSegmentsTo copies the segments before writing a new manifest.
+	// Use a fresh, empty segment prefix. On failure, already copied segments
+	// may remain there. Incompatible with ReuseSegments.
+	DuplicateSegmentsTo *SegmentingOptions
 }
 
-// CopyTo copies the object on the server side using a COPY request.
+// CopyTo copies the object on the server side. By default Swift copies the
+// assembled content. Set ReuseSegments or DuplicateSegmentsTo to keep a
+// large object segmented. Request options apply to the final object only.
 //
 // A successful COPY implies target.Invalidate() since it may change the
 // target's metadata.
 func (o *Object) CopyTo(ctx context.Context, target *Object, opts *CopyOptions, ropts *RequestOptions) error {
 	ropts = cloneRequestOptions(ropts, nil)
+	if opts != nil {
+		if opts.ReuseSegments {
+			if opts.DuplicateSegmentsTo != nil {
+				return errors.New("cannot both reuse and duplicate segments")
+			}
+			if !o.c.a.IsEqualTo(target.c.a) {
+				return ErrAccountMismatch
+			}
+			ropts.Values.Set("multipart-manifest", "get")
+		}
+		if opts.DuplicateSegmentsTo != nil {
+			// A shallow symlink copy must not follow a link to a large object.
+			if opts.ShallowCopySymlinks {
+				_, link, err := o.SymlinkHeaders(ctx)
+				if err != nil {
+					return err
+				}
+				if link != nil {
+					return o.copySingle(ctx, target, opts, ropts)
+				}
+			}
+			headers, err := o.Headers(ctx)
+			if err != nil {
+				return err
+			}
+			if headers.IsLargeObject() {
+				// Reading the raw manifest updates the header cache. Keep the
+				// original object's headers for subsequent callers.
+				src := *o
+				lo, err := src.AsLargeObject(ctx)
+				if err != nil {
+					return err
+				}
+				return lo.copyTo(ctx, target, opts, ropts, headers)
+			}
+		}
+	}
+	return o.copySingle(ctx, target, opts, ropts)
+}
+
+func (o *Object) copySingle(ctx context.Context, target *Object, opts *CopyOptions, ropts *RequestOptions) error {
 	ropts.Headers.Set("Destination", target.FullName())
 	if o.c.a.name != target.c.a.name {
 		ropts.Headers.Set("Destination-Account", target.c.a.name)

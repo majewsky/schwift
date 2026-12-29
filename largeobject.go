@@ -786,9 +786,14 @@ func (lo *LargeObject) writeSLOManifest(ctx context.Context, opts *RequestOption
 				Etag:      s.Etag,
 			}
 
-			if s.RangeOffset < 0 {
+			switch {
+			case s.RangeOffset < 0:
 				si.Range = "-" + strconv.FormatUint(s.RangeLength, 10)
-			} else {
+			case s.RangeLength == 0:
+				if s.RangeOffset > 0 {
+					si.Range = strconv.FormatInt(s.RangeOffset, 10) + "-"
+				}
+			default:
 				firstByteStr := strconv.FormatUint(uint64(s.RangeOffset), 10)
 				lastByteStr := strconv.FormatUint(uint64(s.RangeOffset)+s.RangeLength-1, 10)
 				si.Range = firstByteStr + "-" + lastByteStr
@@ -808,4 +813,73 @@ func (lo *LargeObject) writeSLOManifest(ctx context.Context, opts *RequestOption
 	opts.Headers.Del("X-Object-Manifest") // ensure sanity :)
 	opts.Values.Set("multipart-manifest", "put")
 	return lo.object.Upload(ctx, bytes.NewReader(manifest), nil, opts)
+}
+
+// copyTo prepares and validates the entire destination manifest before issuing
+// any COPY requests. A failed segment copy must not publish a partial manifest.
+func (lo *LargeObject) copyTo(ctx context.Context, target *Object, opts *CopyOptions, ropts *RequestOptions, headers ObjectHeaders) error {
+	config := *opts.DuplicateSegmentsTo
+	if config.SegmentContainer == nil || (config.Strategy != 0 && config.Strategy != StaticLargeObject && config.Strategy != DynamicLargeObject) {
+		return ErrSegmentInvalid
+	}
+	dst, err := target.AsNewLargeObject(ctx, config, nil)
+	if err != nil {
+		return err
+	}
+
+	// Writing into a DLO prefix changes the assembled content immediately.
+	inDLO := func(manifest *LargeObject, obj *Object) bool {
+		return manifest.strategy == DynamicLargeObject && manifest.segmentContainer.IsEqualTo(obj.c) &&
+			strings.HasPrefix(obj.name, manifest.segmentPrefix)
+	}
+	if inDLO(lo, target) || inDLO(dst, target) || inDLO(dst, lo.object) {
+		return ErrSegmentInvalid
+	}
+
+	type segmentCopy struct{ from, to *Object }
+	var copies []segmentCopy
+	sources := make(map[string]bool)
+	for _, obj := range lo.SegmentObjects() {
+		if inDLO(dst, obj) {
+			return ErrSegmentInvalid
+		}
+		if obj.c.a.IsEqualTo(target.c.a) {
+			sources[obj.FullName()] = true
+		}
+	}
+	if sources[target.FullName()] {
+		return ErrSegmentInvalid
+	}
+	nextName := dst.segmentPrefix + initialIndex
+	for _, segment := range lo.segments {
+		if segment.Object != nil {
+			next := dst.segmentContainer.Object(nextName)
+			nextName = nextSegmentName(nextName)
+			if inDLO(lo, next) || sources[next.FullName()] || next.IsEqualTo(target) || next.IsEqualTo(lo.object) {
+				return ErrSegmentInvalid
+			}
+			copies = append(copies, segmentCopy{segment.Object, next})
+			segment.Object = next
+		}
+		if err := dst.AddSegment(segment); err != nil {
+			return err
+		}
+	}
+	for _, c := range copies {
+		if err := c.from.CopyTo(ctx, c.to, nil, nil); err != nil {
+			return fmt.Errorf("copy segment %s: %w", c.from.FullName(), err)
+		}
+	}
+
+	// Manifest PUTs do not inherit source metadata as a normal COPY would.
+	for key, value := range headers.Headers {
+		if _, supplied := ropts.Headers[key]; supplied {
+			continue
+		}
+		if key == "Content-Type" || (!opts.FreshMetadata && (strings.HasPrefix(key, "X-Object-Meta-") ||
+			key == "Content-Encoding" || key == "Content-Disposition")) {
+			ropts.Headers.Set(key, value)
+		}
+	}
+	return dst.WriteManifest(ctx, ropts)
 }

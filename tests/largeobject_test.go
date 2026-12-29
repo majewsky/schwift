@@ -611,3 +611,40 @@ func expectLargeObjectSetup(t *testing.T, lo *schwift.LargeObject, strategy schw
 		}
 	}
 }
+
+func TestCopyLargeObjects(t *testing.T) {
+	testWithContainer(t, func(c *schwift.Container) {
+		ctx := t.Context()
+		foreachLargeObjectStrategy(func(strategy schwift.LargeObjectStrategy, name string) {
+			source := c.Object(name + "-source")
+			opts := schwift.SegmentingOptions{Strategy: strategy, SegmentContainer: c, SegmentPrefix: name + "-original/"}
+			lo, err := source.AsNewLargeObject(ctx, opts, nil)
+			if !expectSuccess(t, err) {
+				return
+			}
+			data := []byte(getRandomSegmentContent(128) + getRandomSegmentContent(128))
+			expectSuccess(t, lo.Append(ctx, bytes.NewReader(data), 128, nil))
+			expectSuccess(t, lo.WriteManifest(ctx, nil))
+
+			shared := c.Object(name + "-shared")
+			expectSuccess(t, source.CopyTo(ctx, shared, &schwift.CopyOptions{ReuseSegments: true}, nil))
+			expectObjectContent(t, shared, data)
+			sharedLO, err := shared.AsLargeObject(ctx)
+			if !expectSuccess(t, err) {
+				return
+			}
+			expectLargeObjectSetup(t, sharedLO, strategy, c.Name()+"/"+opts.SegmentPrefix)
+
+			independent := c.Object(name + "-independent")
+			opts.SegmentPrefix = name + "-copies/"
+			expectSuccess(t, source.CopyTo(ctx, independent, &schwift.CopyOptions{DuplicateSegmentsTo: &opts}, nil))
+			copiedLO, err := independent.AsLargeObject(ctx)
+			if !expectSuccess(t, err) {
+				return
+			}
+			expectLargeObjectSetup(t, copiedLO, strategy, c.Name()+"/"+opts.SegmentPrefix)
+			expectObjectContent(t, independent, data)
+			expectObjectContent(t, source, data)
+		})
+	})
+}
