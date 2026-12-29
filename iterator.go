@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	. "go.xyrillian.de/gg/option"
 )
 
 func parseSwiftLastModified(value string) (time.Time, error) {
@@ -45,7 +47,7 @@ func (i ContainerIterator) putHeader(hdr http.Header) error {
 	if err := headers.Validate(); err != nil {
 		return err
 	}
-	i.Account.headers = &headers
+	i.Account.headers.Set(Some(headers))
 	return nil
 }
 
@@ -60,7 +62,7 @@ func (i ObjectIterator) putHeader(hdr http.Header) error {
 	if err := headers.Validate(); err != nil {
 		return err
 	}
-	i.Container.headers = &headers
+	i.Container.headers.Set(Some(headers))
 	return nil
 }
 

@@ -7,6 +7,13 @@ SPDX-License-Identifier: Apache-2.0
 
 When cutting a new version, update the version string in `version.go`.
 
+# v2.3.0 (TBD)
+
+Changes:
+
+- Fix data race when collecting account/container headers from a listing.
+- The minimum Go version is now 1.27.
+
 # v2.2.3 (2026-12-03)
 
 Changes:

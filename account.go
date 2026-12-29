@@ -9,23 +9,23 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"sync"
+
+	. "go.xyrillian.de/gg/option"
+	"go.xyrillian.de/gg/syncext"
 )
 
 // Account represents a Swift account. Instances are usually obtained by
 // connecting to a backend (see package-level documentation), or by traversing
 // upwards from a container with Container.Account().
 type Account struct {
-	backend Backend
+	backend    Backend
+	modifyCaps func(*Capabilities)
 	// URL parts
 	baseURL string
 	name    string
 	// cache
-	headers      *AccountHeaders
-	headersMutex sync.Mutex
-	caps         *Capabilities
-	modifyCaps   func(*Capabilities)
-	capsMutex    sync.Mutex
+	headers syncext.Mutexed[Option[AccountHeaders]]
+	caps    syncext.Mutexed[Option[Capabilities]]
 }
 
 // IsEqualTo returns true if both Account instances refer to the same account.
@@ -83,36 +83,25 @@ func (a *Account) Backend() Backend {
 //
 // This operation fails with http.StatusNotFound if the account does not exist.
 func (a *Account) Headers(ctx context.Context) (AccountHeaders, error) {
-	a.headersMutex.Lock()
-	defer a.headersMutex.Unlock()
-	if a.headers != nil {
-		return *a.headers, nil
-	}
+	return getOrGenerate(&a.headers, func() (AccountHeaders, error) {
+		resp, err := Request{
+			Method:            http.MethodHead,
+			ExpectStatusCodes: []int{204},
+		}.Do(ctx, a.backend)
+		if err != nil {
+			return AccountHeaders{}, err
+		}
+		defer resp.Body.Close()
 
-	resp, err := Request{
-		Method:            http.MethodHead,
-		ExpectStatusCodes: []int{204},
-	}.Do(ctx, a.backend)
-	if err != nil {
-		return AccountHeaders{}, err
-	}
-	defer resp.Body.Close()
-
-	headers := AccountHeaders{headersFromHTTP(resp.Header)}
-	err = headers.Validate()
-	if err != nil {
-		return headers, err
-	}
-	a.headers = &headers
-	return *a.headers, nil
+		headers := AccountHeaders{headersFromHTTP(resp.Header)}
+		return headers, headers.Validate()
+	})
 }
 
 // Invalidate clears the internal cache of this Account instance. The next call
 // to Headers() on this instance will issue a HEAD request on the account.
 func (a *Account) Invalidate() {
-	a.headersMutex.Lock()
-	defer a.headersMutex.Unlock()
-	a.headers = nil
+	a.headers.Set(None[AccountHeaders]())
 }
 
 // Update updates the account using a POST request. The headers in the headers
@@ -175,29 +164,22 @@ func (a *Account) Containers() *ContainerIterator {
 // this account. Capabilities are cached, so the GET request will only be sent
 // once during the first call to this method.
 func (a *Account) Capabilities(ctx context.Context) (Capabilities, error) {
-	a.capsMutex.Lock()
-	defer a.capsMutex.Unlock()
+	return getOrGenerate(&a.caps, func() (Capabilities, error) {
+		buf, err := a.RawCapabilities(ctx)
+		if err != nil {
+			return Capabilities{}, err
+		}
 
-	if a.caps != nil {
-		return *a.caps, nil
-	}
-
-	buf, err := a.RawCapabilities(ctx)
-	if err != nil {
-		return Capabilities{}, err
-	}
-
-	var caps Capabilities
-	err = json.Unmarshal(buf, &caps)
-	if err != nil {
-		return caps, err
-	}
-	if a.modifyCaps != nil {
-		a.modifyCaps(&caps)
-	}
-
-	a.caps = &caps
-	return caps, nil
+		var caps Capabilities
+		err = json.Unmarshal(buf, &caps)
+		if err != nil {
+			return caps, err
+		}
+		if a.modifyCaps != nil {
+			a.modifyCaps(&caps)
+		}
+		return caps, nil
+	})
 }
 
 // ModifyReportedCapabilities allows the caller to tamper with the capabilities reported by [Account.Capabilities].
@@ -208,9 +190,7 @@ func (a *Account) Capabilities(ctx context.Context) (Capabilities, error) {
 // Calls to [Account.RawCapabilities] are not affected by this modification.
 // Calls to this method do not stack: If this method is called multiple times, only the last modification will take effect.
 func (a *Account) ModifyReportedCapabilities(modify func(*Capabilities)) {
-	a.capsMutex.Lock()
-	defer a.capsMutex.Unlock()
-	a.caps = nil // to force refetch+modify during next Capabilities() call
+	a.caps.Set(None[Capabilities]())
 	a.modifyCaps = modify
 }
 

@@ -6,7 +6,9 @@ package schwift
 import (
 	"context"
 	"net/http"
-	"sync"
+
+	. "go.xyrillian.de/gg/option"
+	"go.xyrillian.de/gg/syncext"
 )
 
 // Container represents a Swift container. Instances are usually obtained by
@@ -16,8 +18,7 @@ type Container struct {
 	a    *Account
 	name string
 	// cache
-	headers      *ContainerHeaders
-	headersMutex sync.Mutex
+	headers syncext.Mutexed[Option[ContainerHeaders]]
 }
 
 // IsEqualTo returns true if both Container instances refer to the same container.
@@ -63,29 +64,20 @@ func (c *Container) Exists(ctx context.Context) (bool, error) {
 //
 // This operation fails with http.StatusNotFound if the container does not exist.
 func (c *Container) Headers(ctx context.Context) (ContainerHeaders, error) {
-	c.headersMutex.Lock()
-	defer c.headersMutex.Unlock()
-	if c.headers != nil {
-		return *c.headers, nil
-	}
+	return getOrGenerate(&c.headers, func() (ContainerHeaders, error) {
+		resp, err := Request{
+			Method:            http.MethodHead,
+			ContainerName:     c.name,
+			ExpectStatusCodes: []int{204},
+		}.Do(ctx, c.a.backend)
+		if err != nil {
+			return ContainerHeaders{}, err
+		}
+		defer resp.Body.Close()
 
-	resp, err := Request{
-		Method:            http.MethodHead,
-		ContainerName:     c.name,
-		ExpectStatusCodes: []int{204},
-	}.Do(ctx, c.a.backend)
-	if err != nil {
-		return ContainerHeaders{}, err
-	}
-	defer resp.Body.Close()
-
-	headers := ContainerHeaders{headersFromHTTP(resp.Header)}
-	err = headers.Validate()
-	if err != nil {
-		return headers, err
-	}
-	c.headers = &headers
-	return *c.headers, nil
+		headers := ContainerHeaders{headersFromHTTP(resp.Header)}
+		return headers, headers.Validate()
+	})
 }
 
 // Update updates the container using a POST request. To add URL parameters, pass
@@ -154,9 +146,7 @@ func (c *Container) Delete(ctx context.Context, opts *RequestOptions) error {
 // Invalidate clears the internal cache of this Container instance. The next call
 // to Headers() on this instance will issue a HEAD request on the container.
 func (c *Container) Invalidate() {
-	c.headersMutex.Lock()
-	defer c.headersMutex.Unlock()
-	c.headers = nil
+	c.headers.Set(None[ContainerHeaders]())
 }
 
 // EnsureExists issues a PUT request on this container.
