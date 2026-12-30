@@ -1,0 +1,50 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Start Swift All-in-One
+        run: |
+          docker run --detach --name schwift-testing \
+            --publish 127.0.0.1::8080 \
+            openstackswift/saio
+
+          for _ in {1..60}; do
+            port="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "8080/tcp") 0).HostPort}}' schwift-testing 2>/dev/null || true)"
+            if [[ -n "$port" ]]; then
+              status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+                --max-time 2 "http://127.0.0.1:${port}/auth/v1.0" || true)"
+              if [[ "$status" != "000" ]]; then
+                exit 0
+              fi
+            fi
+            sleep 2
+          done
+
+          docker logs schwift-testing || true
+          exit 1
+
+      - name: Run project checks
+        run: ./testing/with-saio.sh make check
+
+      - name: Stop Swift All-in-One
+        if: always()
+        run: docker rm --force schwift-testing 2>/dev/null || true
