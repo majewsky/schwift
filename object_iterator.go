@@ -105,21 +105,50 @@ func (i *ObjectIterator) NextPage(ctx context.Context, limit int) ([]*Object, er
 // The symlink_path attribute looks like "/v1/AUTH_foo/containername/obje/ctna/me".
 var symlinkPathRx = regexp.MustCompile(`^/v1/([^/]+)/([^/]+)/(.+)$`)
 
+type objectListingEntry struct {
+	// either all of this:
+	SizeBytes       uint64 `json:"bytes"`
+	ContentType     string `json:"content_type"`
+	Etag            string `json:"hash"`
+	LastModifiedStr string `json:"last_modified"`
+	Name            string `json:"name"`
+	SymlinkPath     string `json:"symlink_path"`
+	// or just this:
+	Subdir string `json:"subdir"`
+}
+
+func (data objectListingEntry) info(container *Container, idx int) (ObjectInfo, error) {
+	var result ObjectInfo
+	var err error
+	result.Object = container.Object(data.Name)
+	result.ContentType = data.ContentType
+	result.Etag = data.Etag
+	result.SizeBytes = data.SizeBytes
+	result.LastModified, err = parseSwiftLastModified(data.LastModifiedStr)
+	if err != nil {
+		// this error is sufficiently obscure that we don't need to expose a type for it
+		return ObjectInfo{}, fmt.Errorf("bad field objects[%d].last_modified: %s", idx, err.Error())
+	}
+	if data.SymlinkPath != "" {
+		match := symlinkPathRx.FindStringSubmatch(data.SymlinkPath)
+		if match == nil {
+			// like above
+			return ObjectInfo{}, fmt.Errorf("bad field objects[%d].symlink_path: %q", idx, data.SymlinkPath)
+		}
+		a := container.a
+		if a.Name() != match[1] {
+			a = a.SwitchAccount(match[1])
+		}
+		result.SymlinkTarget = a.Container(match[2]).Object(match[3])
+	}
+	return result, nil
+}
+
 // NextPageDetailed is like NextPage, but includes basic metadata.
 func (i *ObjectIterator) NextPageDetailed(ctx context.Context, limit int) ([]ObjectInfo, error) {
 	b := i.getBase()
 
-	var document []struct {
-		// either all of this:
-		SizeBytes       uint64 `json:"bytes"`
-		ContentType     string `json:"content_type"`
-		Etag            string `json:"hash"`
-		LastModifiedStr string `json:"last_modified"`
-		Name            string `json:"name"`
-		SymlinkPath     string `json:"symlink_path"`
-		// or just this:
-		Subdir string `json:"subdir"`
-	}
+	var document []objectListingEntry
 	err := b.nextPageDetailed(ctx, limit, &document)
 	if err != nil {
 		return nil, err
@@ -134,26 +163,9 @@ func (i *ObjectIterator) NextPageDetailed(ctx context.Context, limit int) ([]Obj
 	for idx, data := range document {
 		if data.Subdir == "" {
 			marker = data.Name
-			result[idx].Object = i.Container.Object(data.Name)
-			result[idx].ContentType = data.ContentType
-			result[idx].Etag = data.Etag
-			result[idx].SizeBytes = data.SizeBytes
-			result[idx].LastModified, err = parseSwiftLastModified(data.LastModifiedStr)
+			result[idx], err = data.info(i.Container, idx)
 			if err != nil {
-				// this error is sufficiently obscure that we don't need to expose a type for it
-				return nil, fmt.Errorf("bad field objects[%d].last_modified: %s", idx, err.Error())
-			}
-			if data.SymlinkPath != "" {
-				match := symlinkPathRx.FindStringSubmatch(data.SymlinkPath)
-				if match == nil {
-					// like above
-					return nil, fmt.Errorf("bad field objects[%d].symlink_path: %q", idx, data.SymlinkPath)
-				}
-				a := i.Container.a
-				if a.Name() != match[1] {
-					a = a.SwitchAccount(match[1])
-				}
-				result[idx].SymlinkTarget = a.Container(match[2]).Object(match[3])
+				return nil, err
 			}
 		} else {
 			marker = data.Subdir
