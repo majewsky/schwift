@@ -35,6 +35,9 @@ var (
 	// ErrNotLarge is returned by Object.AsLargeObject() if the object does not
 	// exist, or if it is not a large object composed out of segments.
 	ErrNotLarge = errors.New("not a large object")
+	// ErrNoVersionArchive is returned by Object.ArchivedVersions when neither
+	// X-Versions-Location nor X-History-Location is set on the container.
+	ErrNoVersionArchive = errors.New("container has no version archive")
 	// ErrSegmentInvalid is returned by LargeObject.AddSegment() if the segment
 	// provided is malformed or uses features not supported by the LargeObject's
 	// strategy. See documentation for LargeObject.AddSegment() for details.
